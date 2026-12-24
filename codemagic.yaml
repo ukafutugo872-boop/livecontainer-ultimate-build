@@ -1,0 +1,87 @@
+workflows:
+  livecontainer-ultimate-free-m2:
+    name: Build LiveContainer 3.8.15 Ultimate (Free M2)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        LC_BUILD_MODE: "unsigned"
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/org.swift.swiftpm
+        - $HOME/.cargo
+        - $CM_BUILD_DIR/dist/bundled-ddi
+        - $CM_BUILD_DIR/dist/builtin-modules
+        - $CM_BUILD_DIR/LiveContainer/Dependencies
+    scripts:
+      - name: Install build tools (ldid, dylibify, Rust aarch64-apple-ios)
+        script: |
+          set -euo pipefail
+          brew install ldid || true
+          curl -fsSL -o dylibify https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
+          chmod +x dylibify
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-apple-ios
+      - name: Clone, Patch & Build SideStore 0.7.0 (6c257acf)
+        script: |
+          set -euo pipefail
+          mkdir -p dist
+          chmod +x SideStorePatches/apply_sidestore_patches.sh SideStorePatches/compile_localized_storyboards.sh
+          bash SideStorePatches/apply_sidestore_patches.sh SideStore-patched
+          sed -E -i '' 's/^MARKETING_VERSION = .*/MARKETING_VERSION = 0.7.0-ultimate+6c257acf/' SideStore-patched/Build.xcconfig
+          ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+          OPENSSL_FILE="$ARTIFACTS_DIR/https___github_com_krzyzanowskim_OpenSSL_releases_download_3_6_2000_OpenSSL_xcframework_zip"
+          [ -f "$OPENSSL_FILE" ] || curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" -o "$OPENSSL_FILE"
+          UNICORN_FILE="$ARTIFACTS_DIR/https___github_com_mahee96_unicorn_releases_download_2_1_4_multiarch_Unicorn_xcframework_zip"
+          [ -f "$UNICORN_FILE" ] || curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" -o "$UNICORN_FILE"
+          cd SideStore-patched
+          rm -rf AltStore/Resources/Icons.xcassets/Modern/*
+          NSUnbufferedIO=YES make -B build 2>&1 | tee ../sidestore-build.log | tail -n 120
+          make fakesign
+          bash ../SideStorePatches/compile_localized_storyboards.sh "$PWD" "$PWD/SideStore.xcarchive/Products/Applications/SideStore.app"
+          make ipa
+          cp SideStore.ipa ../dist/SideStore-6c257acf-patched.ipa
+      - name: Build StikPairFFI.xcframework & Prepare Dependencies
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          chmod +x StikPairFFI/build_xcframework.sh
+          bash StikPairFFI/build_xcframework.sh "$PWD/dist/StikPairFFI.xcframework"
+          (cd LiveContainer && bash .github/prepare_dependencies.sh)
+          rm -rf LiveContainer/Dependencies/StikPairFFI.xcframework
+          cp -R dist/StikPairFFI.xcframework LiveContainer/Dependencies/StikPairFFI.xcframework
+      - name: Fetch StikDebug 3.3.0, Offline BundledDDI & Built-in Modules
+        script: |
+          set -euo pipefail
+          mkdir -p dist/bundled-ddi/Xcode_iOS_DDI_Cryptex dist/bundled-ddi/Xcode_iOS_DDI_Personalized dist/builtin-modules
+          [ -f dist/StikDebug-3.3.0.ipa ] || curl -fsSL -o dist/StikDebug-3.3.0.ipa "https://github.com/StikDebug/StikDebug/releases/download/3.3.0/StikDebug-3.3.0.ipa"
+          BASE="https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages"
+          for f in BuildManifest.plist Image.dmg Image.dmg.trustcache Image.dmg.cryptex_info Image.dmg.root_hash; do
+            [ -f "dist/bundled-ddi/Xcode_iOS_DDI_Cryptex/$f" ] || curl -fsSL --retry 3 "$BASE/Xcode_iOS_DDI_Cryptex/$f" -o "dist/bundled-ddi/Xcode_iOS_DDI_Cryptex/$f"
+          done
+          for f in BuildManifest.plist Image.dmg Image.dmg.trustcache; do
+            [ -f "dist/bundled-ddi/Xcode_iOS_DDI_Personalized/$f" ] || curl -fsSL --retry 3 "$BASE/Xcode_iOS_DDI_Personalized/$f" -o "dist/bundled-ddi/Xcode_iOS_DDI_Personalized/$f"
+          done
+          [ -f dist/builtin-modules/LCAnimeTheme.dylib ] || curl -fsSL -o dist/builtin-modules/LCAnimeTheme.dylib "https://github.com/123huaiyy/LCAnimeTheme/releases/download/v1.4.4/LCAnimeTheme.dylib"
+          [ -f dist/builtin-modules/KanameRana_Default.lctheme ] || curl -fsSL -o dist/builtin-modules/KanameRana_Default.lctheme "https://github.com/123huaiyy/LCAnimeTheme/releases/download/v1.4.4/KanameRana_Default.lctheme"
+          [ -f dist/builtin-modules/LCModHub.dylib ] || curl -fsSL -o dist/builtin-modules/LCModHub.dylib "https://github.com/123huaiyy/LCModHub/releases/download/v1.6.3/LCModHub.dylib"
+          [ -f dist/builtin-modules/LCQuickSwitcher.dylib ] || curl -fsSL -o dist/builtin-modules/LCQuickSwitcher.dylib "https://github.com/123huaiyy/LCQuickSwitcher/releases/download/v1.1.0/LCQuickSwitcher.dylib"
+      - name: Archive & Package Ultimate + Ultimate-ThemeMod IPAs
+        script: |
+          set -euo pipefail
+          mkdir -p build/logs dist/releases
+          xcodebuild archive             -project LiveContainer/LiveContainer.xcodeproj             -scheme LiveContainer             -sdk iphoneos             -arch arm64             -configuration Release             -derivedDataPath "$PWD/build/dd-ultimate"             -archivePath "$PWD/build/archive-ultimate"             -xcconfig "$PWD/scripts/xcconfig/ultimate.xcconfig"             2>&1 | tee build/logs/ultimate.log | tail -n 100
+          chmod +x scripts/package_edition.sh
+          BUNDLED_DDI_DIR="$PWD/dist/bundled-ddi"           bash scripts/package_edition.sh             ultimate             "$PWD/build/archive-ultimate.xcarchive"             "$PWD/dist/SideStore-6c257acf-patched.ipa"             "$PWD/dist/releases/LiveContainer-SideStore-3.8.15-Ultimate.ipa"             "$PWD/dylibify"             "$PWD/LiveContainer"             "$PWD/dist/StikDebug-3.3.0.ipa"
+          BUNDLED_DDI_DIR="$PWD/dist/bundled-ddi"           BUILTIN_ANIME_THEME_DYLIB="$PWD/dist/builtin-modules/LCAnimeTheme.dylib"           BUILTIN_THEME_PACK="$PWD/dist/builtin-modules/KanameRana_Default.lctheme"           BUILTIN_MODHUB_DYLIB="$PWD/dist/builtin-modules/LCModHub.dylib"           BUILTIN_QUICK_SWITCHER_DYLIB="$PWD/dist/builtin-modules/LCQuickSwitcher.dylib"           bash scripts/package_edition.sh             ultimate-thememod             "$PWD/build/archive-ultimate.xcarchive"             "$PWD/dist/SideStore-6c257acf-patched.ipa"             "$PWD/dist/releases/LiveContainer-SideStore-3.8.15-Ultimate-ThemeMod.ipa"             "$PWD/dylibify"             "$PWD/LiveContainer"             "$PWD/dist/StikDebug-3.3.0.ipa"
+          python3 scripts/verify_ipas.py             dist/releases/LiveContainer-SideStore-3.8.15-Ultimate.ipa             dist/releases/LiveContainer-SideStore-3.8.15-Ultimate-ThemeMod.ipa
+          (cd dist/releases && shasum -a 256 *.ipa > SHA256SUMS.txt)
+    artifacts:
+      - dist/releases/*.ipa
+      - dist/releases/SHA256SUMS.txt
