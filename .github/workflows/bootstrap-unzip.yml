@@ -32,9 +32,11 @@ jobs:
           echo "SRC=$SRC"
           rm -rf "$SRC/.git" "$SRC/__MACOSX"
           cp -a "$SRC"/. ./
-          rm -f "$ZIP" .github/workflows/bootstrap-unzip.yml
-          find .github -type f -print || true
-          test -f .github/workflows/build-ultimate.yml
+          mkdir -p pending-workflows
+          for f in .github/workflows/*; do if [ "$f" != ".github/workflows/bootstrap-unzip.yml" ]; then mv "$f" pending-workflows/; fi; done
+          ls -la pending-workflows
+          test -f pending-workflows/build-ultimate.yml
+          rm -f "$ZIP"
           ls -la
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
