@@ -1,0 +1,44 @@
+name: Bootstrap unzip
+on:
+  push:
+    paths:
+      - '.github/workflows/bootstrap-unzip.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract zip to repository root
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ls -la
+          ZIP=$(ls -1 *.zip | head -n 1)
+          echo "ZIP=$ZIP"
+          rm -rf /tmp/extract && mkdir -p /tmp/extract
+          unzip -q -o "$ZIP" -d /tmp/extract
+          find /tmp/extract -maxdepth 3 -print | head -n 200
+          rm -rf /tmp/extract/__MACOSX
+          SRC=$(python3 - <<'PY'
+          import os
+          root='/tmp/extract'
+          entries=[e for e in os.listdir(root) if e not in ('__MACOSX',)]
+          print(os.path.join(root, entries[0]) if len(entries)==1 and os.path.isdir(os.path.join(root, entries[0])) else root)
+          PY
+          )
+          echo "SRC=$SRC"
+          rm -rf "$SRC/.git" "$SRC/__MACOSX"
+          cp -a "$SRC"/. ./
+          rm -f "$ZIP" .github/workflows/bootstrap-unzip.yml
+          find .github -type f -print || true
+          test -f .github/workflows/build-ultimate.yml
+          ls -la
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short | head -n 200
+          git commit -m "Upload LiveContainer-Ultimate-main contents"
+          git push
