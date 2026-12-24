@@ -1,0 +1,49 @@
+---
+format_version: '13'
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+trigger_map:
+- push_branch: main
+  workflow: primary
+workflows:
+  primary:
+    steps:
+    - git-clone@8:
+        inputs:
+        - clone_into_dir: "$BITRISE_SOURCE_DIR"
+    - script@1:
+        title: Prepare submodules + tools
+        inputs:
+        - content: |-
+            #!/usr/bin/env bash
+            set -euxo pipefail
+            cd "$BITRISE_SOURCE_DIR"
+            git config --global --add safe.directory "$PWD"
+            git submodule sync --recursive
+            git submodule update --init --recursive --jobs 4 || true
+            bash scripts/ensure-submodules.sh || true
+            ls -la
+            ls LiveContainer/LiveContainerSwiftUI || true
+            ls LiveContainer/idevice || true
+            brew install ldid make || true
+            export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+            rustup target add aarch64-apple-ios aarch64-apple-ios-sim || true
+            xcodebuild -version
+            uname -a
+    - script@1:
+        title: Build Ultimate IPAs
+        inputs:
+        - content: |-
+            #!/usr/bin/env bash
+            set -euxo pipefail
+            cd "$BITRISE_SOURCE_DIR"
+            export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+            export LC_BUILD_MODE=ultimate
+            chmod +x scripts/*.sh
+            ./scripts/build-ultimate.sh
+            find dist -type f -ls || true
+    - deploy-to-bitrise-io@2:
+        title: Deploy IPAs
+        inputs:
+        - deploy_path: "$BITRISE_SOURCE_DIR/dist/releases"
+        - is_compress: 'true'
